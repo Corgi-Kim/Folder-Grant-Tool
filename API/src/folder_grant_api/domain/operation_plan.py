@@ -1,3 +1,4 @@
+import ntpath
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -114,12 +115,28 @@ def build_operation_plan(
         return OperationPlan(canonical_code, group_name, [], steps)
 
     if operation == Operation.REVOKE:
-        steps.append(PlanStep(
-            type="revoke_folder_acl",
-            description="대상 폴더와 하위 항목의 사용자 ACL 제거",
-            target=target_path,
-            metadata={"recursive": True, "principal": f"{employee_id}@{DOMAIN_EMAIL_SUFFIX}"},
-        ))
+        # 같은 그룹이 Level2 아래 모든 Level3 폴더의 접근 경로이므로, 폴더 권한을 먼저
+        # 제거한 뒤 다른 Level3 폴더에 권한이 남아 있지 않을 때만 그룹에서 뺀다.
+        principal = f"{employee_id}@{DOMAIN_EMAIL_SUFFIX}"
+        level2_path, level3_folder = ntpath.split(target_path)
+        steps = [
+            PlanStep(
+                type="revoke_folder_acl",
+                description="대상 폴더와 하위 항목의 사용자 ACL 제거",
+                target=target_path,
+                metadata={"recursive": True, "principal": principal},
+            ),
+            PlanStep(
+                type="remove_ad_group_member_if_unused",
+                description="다른 Level3 폴더 권한이 없으면 프로젝트 AD 그룹에서 대상자 제거",
+                target=group_name,
+                metadata={
+                    "employee_id": employee_id,
+                    "level2_path": level2_path,
+                    "revoked_folder": level3_folder,
+                },
+            ),
+        ]
         return OperationPlan(canonical_code, group_name, [target_path], steps)
 
     steps.extend(_grant_acl_steps(

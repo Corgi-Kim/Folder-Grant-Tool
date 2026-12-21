@@ -180,5 +180,6 @@ def _specific_error_code(message: str, fallback: str) -> str:
         "ROBOCOPY_FAILED",
         "ACL_CLEANUP_FAILED",
         "PATH_NOT_FOUND",
+        "USER_SID_NOT_FOUND",
     )
     return next((code for code in known_codes if code in message), fallback)

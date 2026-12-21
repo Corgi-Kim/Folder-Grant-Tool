@@ -32,6 +32,18 @@ def test_recursive_acl_removal_command() -> None:
     assert "/remove '12345@lskglobal.com' /T /C" in command
 
 
+def test_conditional_group_removal_checks_other_level3_acl_first() -> None:
+    command = build_step_command(step(
+        "remove_ad_group_member_if_unused", "LSK 26-012",
+        employee_id="12345", level2_path=r"\\server\share\26012\Study", revoked_folder="STAT",
+    ))
+    assert "Get-ADUser -Identity '12345'" in command
+    assert r"$level2='\\server\share\26012\Study'" in command
+    assert "$revoked='STAT'" in command
+    assert "GROUP_KEPT:OTHER_ACCESS=" in command
+    assert command.index("$remaining.Count -gt 0") < command.index("Remove-ADGroupMember -Identity 'LSK 26-012'")
+
+
 def test_legacy_study_command_requires_and_grants_mapped_subfolders() -> None:
     command = build_step_command(
         step(

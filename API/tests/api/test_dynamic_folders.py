@@ -14,9 +14,11 @@ def test_unlisted_folder_uses_existing_general_folder_rules(folder,operation):
     payload=AccessJobRequest(**dict(valid_payload(),level2='Isolated',level3=folder,role=None,operation=operation))
     plan=create_plan(payload,Settings())
     assert plan.target_paths==['\\\\LSK_S010\\Study Folder\\26012\\Isolated\\'+folder]
-    assert [s.type for s in plan.steps]==(['add_ad_group_member','grant_folder_acl'] if operation=='grant' else ['remove_ad_group_member','revoke_folder_acl'])
-    assert plan.steps[1].metadata['principal']=='12345@lskglobal.com'
-    if operation=='grant': assert plan.steps[1].permission=='modify'
+    assert [s.type for s in plan.steps]==(['add_ad_group_member','grant_folder_acl'] if operation=='grant' else ['revoke_folder_acl','remove_ad_group_member_if_unused'])
+    acl_step=plan.steps[1] if operation=='grant' else plan.steps[0]
+    assert acl_step.metadata['principal']=='12345@lskglobal.com'
+    if operation=='grant': assert acl_step.permission=='modify'
+    else: assert plan.steps[1].metadata['revoked_folder']==folder
 
 
 @pytest.mark.parametrize('folder',['','.', '..', '../DM',r'DM\CO',r'\\server\share','C:DM','DM:stream',
