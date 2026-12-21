@@ -31,6 +31,8 @@ def build_step_command(step: JobStepRecord) -> str:
             f"Remove-ADGroupMember -Identity {quote(step.target)} "
             f"-Members {quote(details['employee_id'])} -Confirm:$false -ErrorAction Stop;"
         )
+    if step.step_type == "remove_ad_group_member_if_unused":
+        return _remove_group_member_if_unused_command(step)
     if step.step_type == "grant_closed_acl":
         return _closed_path_command(step, grant=True)
     if step.step_type == "revoke_closed_acl":
@@ -251,4 +253,37 @@ def _prepare_isolated_group(step):
         "-GroupCategory Security -GroupScope DomainLocal "
         f"-Path {quote(details['group_ou_path'])} -Description $description -ErrorAction Stop;"
         "Start-Sleep -Seconds 15;Write-Output 'GROUP_CREATED';}"
+    )
+
+
+def _remove_group_member_if_unused_command(step: JobStepRecord) -> str:
+    """Keep the project group while the user still has ACL on another Level3 folder."""
+    details = step.details or {}
+    employee_id = details["employee_id"]
+    return (
+        f"$user=Get-ADUser -Identity {quote(employee_id)} -Properties SID -ErrorAction Stop;"
+        "$userSid=[string]$user.SID;"
+        "if ([string]::IsNullOrWhiteSpace($userSid)) { throw 'USER_SID_NOT_FOUND' };"
+        f"$level2={quote(details['level2_path'])};"
+        f"$revoked={quote(details['revoked_folder'])};"
+        "if (-not (Test-Path -LiteralPath $level2 -PathType Container)) { throw ('PATH_NOT_FOUND:' + $level2) };"
+        "$remaining=@();"
+        "foreach($dir in @(Get-ChildItem -LiteralPath $level2 -Directory -Force -ErrorAction Stop)) {"
+        "if ($dir.Name -eq $revoked) { continue };"
+        "$rules=(Get-Acl -LiteralPath $dir.FullName -ErrorAction Stop).GetAccessRules("
+        "$true,$true,[System.Security.Principal.SecurityIdentifier]);"
+        "foreach($ace in $rules) {"
+        "if ($ace.IdentityReference.Value -eq $userSid -and "
+        "$ace.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {"
+        "$remaining += $dir.Name; break"
+        "}"
+        "}"
+        "};"
+        "if ($remaining.Count -gt 0) {"
+        "Write-Output ('GROUP_KEPT:OTHER_ACCESS=' + ($remaining -join ','));"
+        "} else {"
+        f"Remove-ADGroupMember -Identity {quote(step.target)} "
+        f"-Members {quote(employee_id)} -Confirm:$false -ErrorAction Stop;"
+        "Write-Output 'GROUP_MEMBER_REMOVED';"
+        "}"
     )

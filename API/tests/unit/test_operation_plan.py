@@ -39,10 +39,32 @@ def test_new_study_grant_builds_group_and_role_paths() -> None:
     assert plan.steps[-1].target.endswith(r"STAT\6.Validation")
 
 
-def test_revoke_uses_recursive_acl_removal() -> None:
+def test_revoke_removes_acl_before_conditional_group_removal() -> None:
     plan = make_plan(operation=Operation.REVOKE)
-    assert [step.type for step in plan.steps] == ["remove_ad_group_member", "revoke_folder_acl"]
-    assert plan.steps[-1].metadata["recursive"] is True
+    assert [step.type for step in plan.steps] == ["revoke_folder_acl", "remove_ad_group_member_if_unused"]
+    acl_step, group_step = plan.steps
+    assert acl_step.target == r"\\LSK_S010\Study Folder\26012\Study\STAT"
+    assert acl_step.metadata["recursive"] is True
+    assert group_step.target == "LSK 26-012"
+    assert group_step.metadata == {
+        "employee_id": "12345",
+        "level2_path": r"\\LSK_S010\Study Folder\26012\Study",
+        "revoked_folder": "STAT",
+    }
+
+
+def test_isolated_revoke_checks_only_isolated_folders() -> None:
+    plan = make_plan(operation=Operation.REVOKE, level2="Isolated", level3="STAT_IDMC", role=None)
+    group_step = plan.steps[-1]
+    assert group_step.target == "LSK 26-012 Isolated"
+    assert group_step.metadata["level2_path"] == r"\\LSK_S010\Study Folder\26012\Isolated"
+    assert group_step.metadata["revoked_folder"] == "STAT_IDMC"
+
+
+def test_etc_revoke_only_removes_group_membership() -> None:
+    plan = make_plan(operation=Operation.REVOKE, level3="ETC")
+    assert [step.type for step in plan.steps] == ["remove_ad_group_member"]
+    assert plan.target_paths == []
 
 
 def test_etc_only_changes_group_membership() -> None:
