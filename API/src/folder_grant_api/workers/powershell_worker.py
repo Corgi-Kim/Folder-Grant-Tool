@@ -3,6 +3,7 @@ from sqlalchemy import select, update
 import logging
 
 from folder_grant_api.infrastructure.job_repository import JobRepository
+from folder_grant_api.infrastructure.local_paths import localize_step
 from folder_grant_api.infrastructure.models import AuditLogRecord, JobRecord, utc_now
 from folder_grant_api.infrastructure.powershell import PowerShellCancelled, PowerShellExecutionError, PowerShellRunner
 from folder_grant_api.infrastructure.powershell_commands import UnsupportedStepError, build_step_command
@@ -61,7 +62,8 @@ def execute_powershell_job(session_factory: sessionmaker, settings: Settings, jo
             session.commit()
             try:
                 context['step'] = step.step_order
-                command = build_step_command(step)
+                run_step = localize_step(step, settings.local_share_unc, settings.local_share_path)
+                command = build_step_command(run_step)
                 result = runner.run(command)
             except PowerShellCancelled as exc:
                 report('cancel.persist_begin')
@@ -98,6 +100,7 @@ def execute_powershell_job(session_factory: sessionmaker, settings: Settings, jo
                 "executor_mode": "powershell",
                 "return_code": result.return_code,
                 "stdout": result.stdout[-4000:],
+                **({"execution_target": run_step.target} if run_step.target != step.target else {}),
             }
             step.finished_at = utc_now()
             session.commit()
