@@ -18,4 +18,10 @@ def load_client():
     except Exception:
         sys.modules.pop(name, None)
         raise
+
+    def blocked_shutdown():
+        raise AssertionError('Tests must never power off this PC')
+    # Every test shares this module: keep the real command out of reach.
+    module.real_shutdown_system = module.shutdown_system
+    module.shutdown_system = blocked_shutdown
     return module

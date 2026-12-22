@@ -16,7 +16,7 @@
 #    - selenium
 # =====================================
 
-import sys, os, glob, datetime, re, shutil, json, time
+import sys, os, glob, datetime, re, shutil, json, time, subprocess
 import html as htmllib
 from typing import Dict, List
 from selenium import webdriver
@@ -36,9 +36,22 @@ from PyQt5.QtCore import Qt, QRect, pyqtSignal, QTimer, QPoint, QSize
 from openpyxl import load_workbook
 
 APP_NAME = "Folder Grant API Client"
-APP_VERSION = "1.1.7"  #구조변경, 기능추가/수정, 오류/버그수정
+APP_VERSION = "1.1.8"  #구조변경, 기능추가/수정, 오류/버그수정
 APP_BUILD = "2026-12-22"
 APP_VERSION_STR = f"v{APP_VERSION}"
+
+SHUTDOWN_OPTION_TEXT = '작업 완료 후 시스템 종료'
+SHUTDOWN_OPTION_TIP = '선택한 작업이 모두 끝나면 이 PC를 바로 강제 종료합니다. 작업 중에도 바꿀 수 있습니다.'
+
+
+def shutdown_system() -> None:
+    """Power off this PC immediately, closing every program."""
+    exe = os.path.join(os.environ.get('SystemRoot',r'C:\Windows'),'System32','shutdown.exe')
+    done = subprocess.run([exe,'/s','/f','/t','0'],capture_output=True,timeout=15,
+                          creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    if done.returncode:
+        raise OSError(f'shutdown 종료 코드 {done.returncode}')
+
 
 THEMES = {'light': {'bg': '#f4f6fa',
            'panel': '#ffffff',
@@ -86,7 +99,7 @@ HELP_PAGES = (
         ("01 · 연결 확인", "프로그램을 켜면 서버 연결과 BUS 로그인 후 요청을 불러옵니다. 로그인창이 나오면 BUS 계정과 암호를 입력하세요. 계정 저장은 직접 선택할 수 있습니다."),
         ("02 · 요청 살펴보기", "권한 요청 또는 신규 프로젝트 탭에서 목록을 확인하세요. 행을 선택하면 오른쪽 선택 요청 상세에 해당 요청의 정보와 진행 상태가 표시됩니다."),
         ("03 · 확인하고 실행", "처리할 항목을 체크하고 선택 실행을 누르세요. 권한 요청은 실제 자원을 먼저 검증하고 통과한 항목만 실행합니다. 신규 프로젝트는 바로 생성 작업을 시작합니다. 보류된 이유는 작업 로그에서 확인하세요."),
-        ("04 · 완료 확인", "작업 결과를 목록과 오른쪽 상세에서 확인하세요. BUS 자동 완료 옵션을 켜 두면 실제 작업이 모두 성공한 BUS 요청만 완료 처리됩니다. 수동 입력과 엑셀로 추가한 항목은 BUS 완료 대상이 아닙니다."),
+        ("04 · 완료 확인", "작업 결과를 목록과 오른쪽 상세에서 확인하세요. 실제 작업이 모두 성공한 BUS 요청은 자동으로 완료 처리됩니다. 수동 입력과 엑셀로 추가한 항목은 BUS 완료 대상이 아닙니다."),
     )),
     ("버튼 안내", (
         ("권한 요청 · 목록 준비", "수동 입력은 직접 요청을 추가할 때, 엑셀 불러오기는 파일에 정리된 요청을 가져올 때 사용합니다. BUS 요청 조회를 누르면 BUS의 권한 요청을 다시 불러옵니다."),
@@ -95,6 +108,7 @@ HELP_PAGES = (
         ("BUS 완료 재확인", "권한 작업은 성공했는데 BUS 완료가 되지 않았을 때 사용하세요. 서버 결과를 다시 확인한 뒤 완료 처리를 시도합니다. 권한 작업 자체를 다시 실행하는 버튼은 아닙니다."),
         ("상세 정보와 진행 표시", "권한 요청은 대상 사번 아래에 이름·부서를 표시합니다. 신규 프로젝트는 요청이 없어도 상세 항목이 남아 있으며, 보안 그룹 생성 → 프로젝트 폴더 생성 → 권한 적용 → BUS 완료 처리의 4단계로 보여 줍니다. 회전은 처리 중임을 뜻하고, 성공 여부는 서버 결과로 확인합니다."),
         ("중지", "다음 요청의 실행을 멈추고 현재 서버 작업에 중지를 요청합니다. 서버가 작업 종료를 확인하면 목록과 로그에 ‘중지됨’으로 표시됩니다. 이미 적용된 권한은 그대로 남습니다."),
+        ("작업 완료 후 시스템 종료", "체크해 두면 선택 실행 또는 BUS 완료 재확인이 BUS 완료 처리까지 모두 끝난 뒤 이 PC를 바로 강제 종료합니다. 작업 중에도 켜고 끌 수 있습니다. 일부 항목이 실패해도 나머지를 처리한 뒤 종료하며 결과는 로그 파일에 남습니다. 중지를 누르면 종료하지 않습니다. 저장하지 않은 다른 프로그램의 내용은 사라지며, 프로그램을 다시 켜면 항상 꺼진 상태로 시작합니다."),
     )),
     ("문제 해결", (
         ("목록에 없는 폴더 요청", "DM_IWRS처럼 선택 목록에 없는 폴더도 BUS·엑셀에서 불러와 처리할 수 있습니다. 수동 입력에서는 Level3에 실제 폴더명을 직접 입력하세요. 실행 전 실제 폴더와 권한 처리 조건을 확인하며, 폴더가 없거나 조회할 수 없으면 보류합니다."),
@@ -3543,13 +3557,17 @@ class NewItemsViewer(QDialog):
         self._last_worker_msg = ""
         self.worker_thread = None
         self.worker = None
-        self.chk_auto_complete = QCheckBox('성공 후 BUS 자동 완료')
-        self.chk_auto_complete.setChecked(True)
+        self.chk_shutdown = QCheckBox(SHUTDOWN_OPTION_TEXT)
+        self.chk_shutdown.setToolTip(SHUTDOWN_OPTION_TIP)
+        # Both tabs show one shared choice.
+        self.chk_shutdown.setChecked(self.host.chk_shutdown.isChecked())
+        self.chk_shutdown.toggled.connect(self.host.chk_shutdown.setChecked)
+        self.host.chk_shutdown.toggled.connect(self.chk_shutdown.setChecked)
         self.btn_stop = QPushButton('중지')
         self.btn_stop.clicked.connect(lambda: self.worker.stop() if self.worker else None)
         self.selection_label = QLabel('선택 0건'); self.selection_label.setObjectName('selectionLabel')
         btns.addWidget(self.selection_label)
-        btns.addWidget(self.chk_auto_complete); btns.addStretch()
+        btns.addWidget(self.chk_shutdown); btns.addStretch()
         # btns.addWidget(self.btn_preview)  # 신규 프로젝트의 별도 사전 검증 버튼은 비활성 유지
         btns.addWidget(self.btn_create); btns.addWidget(self.btn_complete); btns.addWidget(self.btn_stop)
         self.btn_stop.setObjectName('dangerButton')
@@ -3629,7 +3647,6 @@ class NewItemsViewer(QDialog):
         self.btn_preview.setEnabled(not on)
         self.btn_complete.setEnabled(not on)
         self.tbl.setContextMenuPolicy(Qt.PreventContextMenu if on else Qt.CustomContextMenu)
-        self.chk_auto_complete.setEnabled(not on)
         self.btn_stop.setEnabled(on and not getattr(self.host,'_stop_in_progress',False))
 
     def _on_worker_progress(self, cur: int, total: int, message: str):
@@ -4044,7 +4061,6 @@ class NewItemsViewer(QDialog):
         self.worker_thread = WorkerThread(self)
         self.worker = CreateWorker(items,dict(parent.creds),parent._api_client(),
                                    dry_run=dry_run, validate_only=dry_run, completion_only=completion_only,
-                                   auto_complete=self.chk_auto_complete.isChecked(),
                                    requested_by=parent._requester())
         self.worker.moveToThread(self.worker_thread)
         self.worker.progress.connect(self._on_worker_progress)
@@ -4057,6 +4073,7 @@ class NewItemsViewer(QDialog):
         self._validation_running = dry_run
         self._completion_running = completion_only
         self._set_busy(True,'BUS 완료 재확인 시작' if completion_only else '요청 검증 시작' if dry_run else 'API 프로젝트 작업 시작')
+        parent._shutdown_armed = not dry_run
         if parent.stop_requested or parent._closing:
             self.worker.stop()
         self.worker_thread.start()
@@ -4106,10 +4123,12 @@ class NewItemsViewer(QDialog):
                 item.setData(Qt.UserRole,meta)
                 self.tbl.setItem(row,self._status_col,QTableWidgetItem(self._project_result_label(meta.get('result') or {})))
         self._refresh_project_detail()
+        stopped = self.host.stop_requested or bool(self.worker and self.worker._stop)
         self.worker = None
         self.worker_thread = None
         self._set_busy(False,self.status_lbl.text())
         self.host._set_running_ui(False)
+        self.host._work_finished(stopped)
 
 
     def closeEvent(self,event):
@@ -4138,10 +4157,10 @@ class CreateWorker(BackgroundWorker):
     finished = WorkerSignal()
     error = WorkerSignal()
 
-    def __init__(self,items,creds,client,dry_run=False,auto_complete=True,requested_by='client-operator',validate_only=False,completion_only=False):
+    def __init__(self,items,creds,client,dry_run=False,requested_by='client-operator',validate_only=False,completion_only=False):
         super().__init__()
         self.items,self.creds,self.client = items,creds,client
-        self.dry_run,self.auto_complete,self.requested_by = dry_run,auto_complete,requested_by
+        self.dry_run,self.requested_by = dry_run,requested_by
         self.validate_only = validate_only
         if completion_only and (dry_run or validate_only):
             raise ValueError('BUS 완료 재확인은 요청 검증·Preview와 함께 실행할 수 없습니다.')
@@ -4607,7 +4626,7 @@ class CreateWorker(BackgroundWorker):
                 elif result.get('preflight_blocked') or result.get('status') not in {'preview','simulated','validated'}:
                     fail_count += 1
                 message = f"{item['proj']} API {result.get('status')}: {result.get('error_message') or ''}"
-                if self.auto_complete and not item.get('bus_done') and not self.validate_only and can_complete_bus(result,source,self._stop or result.get('client_stopped',False)):
+                if not item.get('bus_done') and not self.validate_only and can_complete_bus(result,source,self._stop or result.get('client_stopped',False)):
                     if not self.creds.get('id') or not self.creds.get('pw'):
                         result['bus_done'] = False
                         message += ' / BUS 계정 누락: 완료만 재시도 가능'
@@ -5090,7 +5109,7 @@ class AccessManager(QMainWindow):
         self._log(f"{APP_NAME} 실행")
         self._buf_out = {}
         self.remove_fail_tolerance = int(self.creds.get("remove_fail_tol", 5))
-        self.auto_complete_after_add = True
+        self._shutdown_armed = False
         self._waiting_for_bus = False
         self._pending_after_add_row = None
         self.bus_seq = 0
@@ -5309,8 +5328,8 @@ class AccessManager(QMainWindow):
         self.actions_bar = QWidget(); self.actions_bar.setObjectName('actionsBar')
         actions = QHBoxLayout(self.actions_bar); actions.setContentsMargins(20,12,20,10); actions.setSpacing(9)
         self.selection_label = QLabel('선택 0건'); self.selection_label.setObjectName('selectionLabel')
-        self.chk_auto_complete = QCheckBox('성공 후 BUS 자동 완료'); self.chk_auto_complete.setChecked(True)
-        self.chk_auto_complete.toggled.connect(lambda checked:setattr(self,'auto_complete_after_add',checked))
+        # Never saved: every start begins with the option off.
+        self.chk_shutdown = QCheckBox(SHUTDOWN_OPTION_TEXT); self.chk_shutdown.setToolTip(SHUTDOWN_OPTION_TIP)
         self.chk_dry = QCheckBox('Dry Run',self); self.chk_dry.hide()
         self.btn_preview = QPushButton('요청 검증',self); self.btn_preview.hide()
         # self.btn_preview.clicked.connect(self._preview_selected)
@@ -5319,7 +5338,7 @@ class AccessManager(QMainWindow):
         self.btn_run_complete = QPushButton('BUS 완료 재확인'); self.btn_run_complete.clicked.connect(self.run_complete)
         self.btn_stop = QPushButton('중지'); self.btn_stop.setObjectName('dangerButton'); self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self._stop_all)
-        actions.addWidget(self.selection_label); actions.addWidget(self.chk_auto_complete); actions.addStretch()
+        actions.addWidget(self.selection_label); actions.addWidget(self.chk_shutdown); actions.addStretch()
         # actions.addWidget(self.btn_preview)  # 선택 실행에서 자동 검증
         for button in (self.btn_run_execute,self.btn_run_complete,self.btn_stop):
             actions.addWidget(button)
@@ -5736,12 +5755,25 @@ class AccessManager(QMainWindow):
         self.status_label.setText(f"BUS 세션 준비 중 ({purpose})")
         self.trigger_session_start.emit()
 
+    def _work_finished(self, stopped=False):
+        """Shut down once after a real run has fully ended, if still requested."""
+        armed,self._shutdown_armed = self._shutdown_armed,False
+        if not armed or stopped or self._closing or not self.chk_shutdown.isChecked():
+            return
+        self._log('작업이 모두 끝나 시스템을 종료합니다.')
+        try:
+            shutdown_system()
+        except Exception as exc:
+            self._log(f'시스템 종료 실패: {exc}')
+
     def _start_next_bus_item(self):
         if self.stop_requested or not self._bus_queue:
+            stopped = self.stop_requested
             self._bus_mode = False
-            self._finish_progress_status("완료" if not self.stop_requested else "중지됨", stopped=self.stop_requested)
+            self._finish_progress_status("완료" if not stopped else "중지됨", stopped=stopped)
             self._set_running_ui(False)
             self.stop_requested = False
+            self._work_finished(stopped)
             return
 
         t = self._bus_queue.pop(0)
@@ -5787,6 +5819,7 @@ class AccessManager(QMainWindow):
         thread.submit(worker.run); thread.quit()
         self._set_running_ui(True)
         self._set_progress_status('BUS 완료 전 서버 작업 상태 재조회', '',0,len(requests),running=True)
+        self._shutdown_armed = True
         thread.start()
 
     def _on_completion_refreshed(self,row,result):
@@ -5832,12 +5865,14 @@ class AccessManager(QMainWindow):
         if self.stop_requested or not targets:
             self._set_running_ui(False)
             self._finish_progress_status('BUS 완료 보류' if not self.stop_requested else '중지됨',stopped=self.stop_requested)
+            self._work_finished(self.stop_requested)
             return
         self._waiting_for_bus = True
         ready = self._ensure_bus_session('완료 처리')
         self._waiting_for_bus = False
         if not ready or self.stop_requested or self._closing:
             self._set_running_ui(False)
+            self._work_finished(self.stop_requested)
             return
         self._bus_mode = True
         self._bus_queue = targets
@@ -6081,6 +6116,7 @@ class AccessManager(QMainWindow):
         if getattr(self,'_stop_in_progress',False):
             return
         self._stop_in_progress = True
+        self._shutdown_armed = False
         self.run_queue = []
         self.stop_requested = True
         self._ignore_bus_results = True
@@ -6135,12 +6171,11 @@ class AccessManager(QMainWindow):
             getattr(self, "btn_request", None),
             getattr(self, "btn_settings", None),
             getattr(self, "chk_dry", None),
-            getattr(self, "chk_auto_complete", None),
             getattr(self, "btn_newcheck", None),
         ]
         if newdlg is not None:
             to_disable.extend([newdlg.btn_manual,newdlg.btn_refresh,newdlg.btn_create,
-                               newdlg.btn_preview,newdlg.btn_complete,newdlg.chk_auto_complete])
+                               newdlg.btn_preview,newdlg.btn_complete])
         if newdlg is not None:
             newdlg.tbl.setContextMenuPolicy(Qt.PreventContextMenu if running else Qt.CustomContextMenu)
         for w in to_disable:
@@ -6164,6 +6199,7 @@ class AccessManager(QMainWindow):
         if self._closing or self.stop_requested or not self.run_queue:
             self._set_running_ui(False)
             self._finish_progress_status('중지됨' if self.stop_requested else '완료', stopped=self.stop_requested)
+            self._work_finished(self.stop_requested)
             return
         entry = self.run_queue.pop(0)
         row,payload,dry = entry[:3]
@@ -6592,7 +6628,6 @@ class AccessManager(QMainWindow):
         self.stop_requested = False
         self._ignore_bus_results = False
         self._waiting_for_bus = False
-        self.auto_complete_after_add = self.chk_auto_complete.isChecked()
         queue = []
         for row in range(self.table.rowCount()):
             if not self._is_row_checked(row) or (row in completed_rows and row not in restart_rows):
@@ -6620,6 +6655,7 @@ class AccessManager(QMainWindow):
         self.run_queue = queue
         self.total_jobs = len(queue)
         self.done_jobs = 0
+        self._shutdown_armed = not self.chk_dry.isChecked()
         self._progress_started_at = time.monotonic()
         self._set_running_ui(True)
         self._start_next_job()
@@ -6801,7 +6837,7 @@ class AccessManager(QMainWindow):
                       '실패 Job은 완료 버튼으로 성공 처리할 수 없습니다.')
         self.done_jobs += 1
         stopped = self.stop_requested or result.get('client_stopped',False)
-        if (self.auto_complete_after_add and not meta.get('bus_done')
+        if (not meta.get('bus_done')
                 and can_complete_bus(result,meta.get('source'),stopped)):
             # Session preparation pumps Qt events. Hold the queue before entering it.
             self._waiting_for_bus = True

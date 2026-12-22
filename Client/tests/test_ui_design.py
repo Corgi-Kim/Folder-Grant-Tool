@@ -20,9 +20,9 @@ class DesignTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_version_and_build_are_visible_in_main_header(self):
-        self.assertEqual(self.m.APP_VERSION,'1.1.7')
+        self.assertEqual(self.m.APP_VERSION,'1.1.8')
         self.assertEqual(self.m.APP_BUILD,'2026-12-22')
-        self.assertEqual(self.window.release_label.text(),'V1.1.7 Build:20261222')
+        self.assertEqual(self.window.release_label.text(),'V1.1.8 Build:20261222')
         self.show()
         w = self.window
         self.assertGreater(w.release_label.mapTo(w,self.m.QPoint(0,0)).y(),w.btn_stop.mapTo(w,self.m.QPoint(0,0)).y()+w.btn_stop.height())
@@ -304,7 +304,6 @@ class DesignTests(unittest.TestCase):
         w = self.window
         row = self.fixture.row()
         w.current_row = row
-        w.auto_complete_after_add = False
         w.log.clear()
         w._on_api_result({'status':'failed','error_code':'POWERSHELL_TIMEOUT','steps':[{'target':'raw-only-target'}]})
         text = w.log.toPlainText()

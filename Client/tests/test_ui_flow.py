@@ -317,7 +317,6 @@ class UiFlowTests(unittest.TestCase):
     def test_qt_job_threads_run_sequentially_and_release(self):
         w = self.window
         self.row('test-client'); self.row('test-client')
-        w.chk_auto_complete.setChecked(False)
         seen = []
         gui_thread = threading.get_ident()
         def execute(worker):
