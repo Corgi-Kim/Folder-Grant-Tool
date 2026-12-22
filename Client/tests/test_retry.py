@@ -72,7 +72,6 @@ class RetryTests(unittest.TestCase):
 
     def test_preview_of_failed_row_keeps_the_retry_candidate(self):
         w = self.window; row = self.failed_row(); w.current_row = row
-        w.auto_complete_after_add = False
         w._on_api_result(dict(status='preview',valid=True))
         w._start_next_job = Mock()
         with patch.object(self.m.QMessageBox,'question',return_value=self.m.QMessageBox.Yes):
@@ -127,7 +126,7 @@ class RetryTests(unittest.TestCase):
         item=dict(proj='26012',name='Project',source='bus',request_id='BUS-original',
                   result=dict(job_id='stopped',status='cancelled',executor_mode='powershell'))
         api=Mock();api.request.return_value=dict(job_id='fresh',status='succeeded',executor_mode='powershell')
-        worker=self.m.CreateWorker([item],{},api,auto_complete=False)
+        worker=self.m.CreateWorker([item],{},api)
         results=[];worker.itemResult.connect(lambda row,result:results.append(result));worker.run()
         self.assertEqual(api.request.call_args_list[0].args,
             ('POST','/api/v1/project-jobs/stopped/retry',{'requested_by':'client-operator'}))
@@ -154,7 +153,7 @@ class RetryTests(unittest.TestCase):
         item=dict(proj='26012',name='Project',source='bus',request_id='BUS-original',bus_done=True,restart_all=True,
                   result=dict(job_id='done',status='succeeded',executor_mode='powershell'))
         api=Mock();api.request.return_value=dict(job_id='fresh',status='succeeded',executor_mode='powershell')
-        worker=self.m.CreateWorker([item],{'id':'op','pw':'secret'},api,auto_complete=True)
+        worker=self.m.CreateWorker([item],{'id':'op','pw':'secret'},api)
         worker._bus_click_process=Mock();worker.run()
         self.assertEqual(api.request.call_args.args[1],'/api/v1/project-jobs/done/retry')
         self.assertTrue(api.request.call_args.args[2]['restart_all'])

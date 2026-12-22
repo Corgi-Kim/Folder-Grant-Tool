@@ -55,7 +55,7 @@ class AutomaticValidationTests(unittest.TestCase):
             self.assertEqual(api.request.call_count,1)
 
     def test_access_ui_validates_each_row_logs_results_and_preserves_blocked_prior_job(self):
-        w=self.window;w.chk_auto_complete.setChecked(False)
+        w=self.window
         first=self.fixture.row(result=dict(job_id='old',status='partially_succeeded',executor_mode='powershell'))
         second=self.fixture.row('test-client')
         first_id=w._row_metadata(first)['request_id']
@@ -84,7 +84,7 @@ class AutomaticValidationTests(unittest.TestCase):
         for status,mode in [('succeeded','powershell'),('simulated','mock'),('failed','powershell')]:
             with self.subTest(status=status):
                 api=Mock();api.request.return_value=dict(request_id='BUS-X',job_id='PROJECT',status=status,executor_mode=mode)
-                worker=self.m.CreateWorker([dict(proj='26012',name='X',source='bus',request_id='BUS-X')],{},api,auto_complete=False)
+                worker=self.m.CreateWorker([dict(proj='26012',name='X',source='bus',request_id='BUS-X')],{},api)
                 worker._bus_click_process=Mock();results=[]
                 worker.itemResult.connect(lambda row,result:results.append(result))
                 worker.run()
@@ -97,7 +97,7 @@ class AutomaticValidationTests(unittest.TestCase):
         self.assertTrue(v.btn_preview.isHidden())
 
     def test_dynamic_bus_folder_still_requires_successful_preflight(self):
-        w=self.window;w.chk_auto_complete.setChecked(False)
+        w=self.window
         rows=[self.fixture.row(),self.fixture.row()]
         for row in rows:
             w.table.item(row,w.COL_LV2).setText('Isolated')

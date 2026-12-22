@@ -62,7 +62,6 @@ class ProjectCompletionTests(unittest.TestCase):
         v.tbl.item(0,col).setData(self.m.Qt.UserRole,meta)
         api=Mock();api.api_key='test-key';api.request.side_effect=self.m.ApiClientError('offline')
         w._api_client=Mock(return_value=api)
-        v.chk_auto_complete.setChecked(False)
         with patch.object(self.m.CreateWorker,'_bus_click_process') as bus:
             v.btn_complete.click()
             self.assertFalse(v.btn_complete.isEnabled())
@@ -80,14 +79,14 @@ class ProjectCompletionTests(unittest.TestCase):
         w.open_new_viewer();v=w._newdlg
         v.set_data(['프로젝트코드','프로젝트명'],[['26012','X']])
         w.resize(1060,900);w.show();self.app.processEvents()
-        self.assertEqual(w.chk_auto_complete.text(),v.chk_auto_complete.text())
+        self.assertEqual(w.chk_shutdown.text(),v.chk_shutdown.text())
         positions=[]
         for tab,owner,table in ((0,w,w.table),(1,v,v.tbl)):
             w.tabs.setCurrentIndex(tab)
             for _ in range(3):self.app.processEvents()
             w._refresh_ui();v._refresh_selection();self.app.processEvents()
             pos=lambda widget:widget.mapTo(w,self.m.QPoint(0,0))
-            positions.append((pos(owner.selection_label).x(),pos(owner.chk_auto_complete).x(),
+            positions.append((pos(owner.selection_label).x(),pos(owner.chk_shutdown).x(),
                               pos(table).y(),table.height(),pos(w.logs_panel).y(),pos(owner.selection_label).y()))
         self.assertEqual(positions[0],positions[1])
         w._set_running_ui(True);self.assertFalse(v.btn_complete.isEnabled());w._set_running_ui(False)
