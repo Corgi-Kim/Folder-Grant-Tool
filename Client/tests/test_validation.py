@@ -137,7 +137,7 @@ class RequestDisplayTests(unittest.TestCase):
         w.run_queue=[(row,dict(request_id=str(row),operation='revoke'),False) for row in rows]
         w.total_jobs=2;w.done_jobs=0
         with patch.object(self.m.time,'monotonic',return_value=100):w._set_progress_status('실행 중')
-        with patch.object(self.m,'QThread'),patch.object(self.m,'ApiJobWorker'):
+        with patch.object(self.m,'WorkerThread'),patch.object(self.m,'ApiJobWorker'):
             for tick in (200,300):
                 w.api_thread=None
                 with patch.object(self.m.time,'monotonic',return_value=tick):
