@@ -32,12 +32,12 @@ from PyQt5.QtWidgets import (
     QTabWidget, QScrollArea, QSizePolicy, QSpinBox, QProgressBar, QAbstractButton, QTabBar, QStackedWidget, QAction, QStyledItemDelegate, QStyleOptionViewItem, QStyleOptionTab
 )
 from PyQt5.QtGui import QFont, QGuiApplication, QKeySequence, QPainter, QTextOption, QTextCursor, QPixmap, QIcon, QColor, QPen, QPainterPath
-from PyQt5.QtCore import Qt, QRect, pyqtSignal, QThread, QObject, pyqtSlot, QTimer, QPoint, QSize
+from PyQt5.QtCore import Qt, QRect, pyqtSignal, QTimer, QPoint, QSize
 from openpyxl import load_workbook
 
 APP_NAME = "Folder Grant API Client"
-APP_VERSION = "1.1.6"  #구조변경, 기능추가/수정, 오류/버그수정
-APP_BUILD = "2026-11-04"
+APP_VERSION = "1.1.7"  #구조변경, 기능추가/수정, 오류/버그수정
+APP_BUILD = "2026-12-22"
 APP_VERSION_STR = f"v{APP_VERSION}"
 
 THEMES = {'light': {'bg': '#f4f6fa',
@@ -473,7 +473,10 @@ def _parse_html_best_table(path: str):
     return [], []
 
 # API contract and transport. No server package dependency.
+import faulthandler
+import gc
 import hashlib
+import queue
 import threading
 from uuid import uuid4
 from urllib.error import HTTPError, URLError
@@ -636,13 +639,175 @@ def completed_selection(meta):
                 (result.get('status')=='succeeded' and result.get('executor_mode')=='powershell'))
 
 
-class ApiJobWorker(QObject):
-    progress = pyqtSignal(dict)
-    succeeded = pyqtSignal(dict)
-    failed = pyqtSignal(str)
-    finished = pyqtSignal()
-    groupPreparationRequested = pyqtSignal(dict)
-    completedRestartRequested = pyqtSignal(dict)
+class BoundWorkerSignal:
+    """Plain Python replacement for a Qt signal owned by a background worker."""
+    def __init__(self, owner=None):
+        self._owner = owner
+        self._slots = []
+
+    def connect(self, slot):
+        self._slots.append(slot)
+
+    def disconnect(self, slot=None):
+        if slot is None:
+            if not self._slots: raise TypeError('연결된 처리가 없습니다.')
+            self._slots.clear()
+            return
+        try:
+            self._slots.remove(slot)
+        except ValueError as exc:
+            raise TypeError('연결되지 않은 처리입니다.') from exc
+
+    def deliver(self, args):
+        for slot in list(self._slots):
+            slot(*args)
+
+    def emit(self, *args):
+        thread = getattr(self._owner,'_worker_thread',None)
+        if thread is not None and threading.current_thread() is not threading.main_thread():
+            thread.post(self,args)
+        else:
+            self.deliver(args)
+
+
+class WorkerSignal:
+    def __set_name__(self, owner, name):
+        self._key = '_signal_'+name
+
+    def __get__(self, instance, owner=None):
+        if instance is None: return self
+        return instance.__dict__.setdefault(self._key,BoundWorkerSignal(instance))
+
+
+class BackgroundWorker:
+    """Base for code that runs off the GUI thread. It must never call Qt.
+
+    A QObject worker takes Qt locks while waiting for the Python GIL, and the GUI
+    thread does the opposite, so both could wait for each other forever.
+    """
+    _worker_thread = None
+
+    def moveToThread(self, thread):
+        self._worker_thread = thread
+
+    def receivers(self, signal):
+        return len(signal._slots)
+
+
+class WorkerThread:
+    """Runs submitted calls in order; results reach the GUI through a polled queue."""
+    DELIVERY_INTERVAL_MS = 30
+
+    def __init__(self, parent):
+        self.finished = BoundWorkerSignal()
+        self._tasks = queue.SimpleQueue()
+        self._events = queue.SimpleQueue()
+        self._running = False
+        self._delivering = False
+        self._thread = threading.Thread(target=self._run,daemon=True)
+        self._timer = QTimer(parent); self._timer.setInterval(self.DELIVERY_INTERVAL_MS)
+        self._timer.timeout.connect(self._deliver)
+
+    def submit(self, func, *args):
+        self._tasks.put((func,args))
+
+    def quit(self):
+        self._tasks.put(None)
+
+    def start(self):
+        self._running = True
+        self._timer.start()
+        self._thread.start()
+
+    def isRunning(self):
+        # True until the GUI has received every result, including the end notice.
+        return self._running
+
+    def post(self, signal, args):
+        self._events.put((signal.deliver,(args,)))
+
+    def _run(self):
+        try:
+            while (task := self._tasks.get()) is not None:
+                func,args = task
+                try:
+                    func(*args)
+                except SystemExit:
+                    pass  # BUS cancellation ends only the current task.
+                except Exception:
+                    self._events.put((sys.excepthook,sys.exc_info()))
+        finally:
+            self._events.put(None)
+
+    def _deliver(self):
+        # A slot may open a dialog or pump events; keep results strictly in order.
+        if self._delivering: return
+        self._delivering = True
+        try:
+            while True:
+                try:
+                    event = self._events.get_nowait()
+                except queue.Empty:
+                    return
+                if event is None:
+                    self._running = False
+                    self._timer.stop(); self._timer.deleteLater()
+                    func,args = self.finished.emit,()
+                else:
+                    func,args = event
+                try:
+                    func(*args)
+                except Exception:
+                    sys.excepthook(*sys.exc_info())
+                if event is None: return
+        finally:
+            self._delivering = False
+
+
+class HangRecorder:
+    """Writes every thread's position to hang.log when the GUI stops responding."""
+    TIMEOUT_SECONDS = 20
+    BEAT_MS = 5000
+
+    def __init__(self, parent, path):
+        self._file = open(path,'a',encoding='utf-8')
+        self._note('프로그램 시작 V'+APP_VERSION)
+        self._timer = QTimer(parent); self._timer.setInterval(self.BEAT_MS)
+        self._timer.timeout.connect(self.beat)
+        self._timer.start(); self.beat()
+
+    def _note(self, text):
+        self._file.write(f'[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {text}\n'); self._file.flush()
+        self._size = os.fstat(self._file.fileno()).st_size
+
+    def beat(self):
+        if os.fstat(self._file.fileno()).st_size != self._size:
+            self._note('위 응답 지연 기록 후 화면이 다시 반응했습니다.')
+        # The watchdog is a C thread, so it still writes while the GIL is blocked.
+        faulthandler.dump_traceback_later(self.TIMEOUT_SECONDS,file=self._file)
+
+    def stop(self):
+        self._timer.stop()
+        faulthandler.cancel_dump_traceback_later()
+        self._file.close()
+
+
+def collect_garbage_on_gui_thread(parent):
+    """Keep discarded Qt objects from being destroyed by a background thread."""
+    gc.disable()
+    timer = QTimer(parent); timer.setInterval(30000)
+    timer.timeout.connect(lambda: gc.collect())
+    timer.start()
+    return timer
+
+
+class ApiJobWorker(BackgroundWorker):
+    progress = WorkerSignal()
+    succeeded = WorkerSignal()
+    failed = WorkerSignal()
+    finished = WorkerSignal()
+    groupPreparationRequested = WorkerSignal()
+    completedRestartRequested = WorkerSignal()
 
     def __init__(self, client: FolderGrantApiClient, kind: str, payload: dict, dry_run: bool = False, retry_job_id: str = None, validate_only: bool = False, preflight: bool = False, prepare_group: bool = False, group_preparation_payload: dict | None = None, retry_replayed: bool = False, restart_all: bool = False):
         super().__init__()
@@ -895,7 +1060,6 @@ class ApiJobWorker(QObject):
                 self._stop_event.wait(self.poll_interval)
             job = self.client.request('GET', job_path)
 
-    @pyqtSlot()
     def run(self) -> None:
         try:
             self.succeeded.emit(self.execute())
@@ -919,10 +1083,10 @@ def load_api_config() -> dict:
     return dict(base_url=DEFAULT_API_URL,api_key='')
 
 
-class ApiJobRefreshWorker(QObject):
-    refreshed = pyqtSignal(int,dict)
-    failed = pyqtSignal(int,str)
-    finished = pyqtSignal()
+class ApiJobRefreshWorker(BackgroundWorker):
+    refreshed = WorkerSignal()
+    failed = WorkerSignal()
+    finished = WorkerSignal()
 
     def __init__(self,client,requests):
         super().__init__()
@@ -933,7 +1097,6 @@ class ApiJobRefreshWorker(QObject):
     def stop(self):
         self._stop_event.set()
 
-    @pyqtSlot()
     def run(self):
         try:
             for row,request_id in self.requests:
@@ -954,16 +1117,15 @@ class ApiJobRefreshWorker(QObject):
             self.finished.emit()
 
 
-class ApiConnectionTask(QObject):
-    succeeded = pyqtSignal(dict)
-    failed = pyqtSignal(str)
-    finished = pyqtSignal()
+class ApiConnectionTask(BackgroundWorker):
+    succeeded = WorkerSignal()
+    failed = WorkerSignal()
+    finished = WorkerSignal()
 
     def __init__(self,client):
         super().__init__()
         self.client = client
 
-    @pyqtSlot()
     def run(self):
         try:
             self.succeeded.emit(dict(health=self.client.health(),ready=self.client.ready()))
@@ -1016,21 +1178,18 @@ class ApiSettingsDialog(QDialog):
             client = self._validated_client()
         except ValueError as exc:
             self.message.setText(str(exc)); return
-        self.thread = QThread(self)
+        self.thread = WorkerThread(self)
         self.task = ApiConnectionTask(client)
         self.task.moveToThread(self.thread)
-        self.thread.started.connect(self.task.run)
         self.task.succeeded.connect(self._connection_succeeded)
         self.task.failed.connect(self.message.setText)
-        self.task.finished.connect(self.task.deleteLater)
-        self.task.finished.connect(self.thread.quit,type=Qt.DirectConnection)
         self.thread.finished.connect(self._connection_finished)
-        self.thread.finished.connect(self.thread.deleteLater)
         self.check.setEnabled(False)
         self.buttons.setEnabled(False)
         self.url.setEnabled(False); self.key.setEnabled(False)
         self.connection_verified = False
         self.message.setText('연결 확인 중…')
+        self.thread.submit(self.task.run); self.thread.quit()
         self.thread.start()
 
     def _connection_succeeded(self,result):
@@ -1151,14 +1310,14 @@ class SettingsDialog(QDialog):
         except Exception:
             return 5
 
-class BusSessionManager(QObject):
-    stopped = pyqtSignal()
-    readyChanged = pyqtSignal(bool, str)
-    downloaded = pyqtSignal(str, str)
-    busyChanged = pyqtSignal(bool)
-    processed = pyqtSignal(object)
-    newDownloaded = pyqtSignal(str, str)
-    countsReady = pyqtSignal(dict)
+class BusSessionManager(BackgroundWorker):
+    stopped = WorkerSignal()
+    readyChanged = WorkerSignal()
+    downloaded = WorkerSignal()
+    busyChanged = WorkerSignal()
+    processed = WorkerSignal()
+    newDownloaded = WorkerSignal()
+    countsReady = WorkerSignal()
 
     MAX_INIT_RETRY = 3
     INIT_RETRY_BASE_DELAY = 2.0
@@ -1291,7 +1450,6 @@ class BusSessionManager(QObject):
         except Exception:
             return False
 
-    @pyqtSlot()
     def download_new_list(self):
         if not self.is_ready():
             self.newDownloaded.emit("", "세션 준비 안됨"); return
@@ -1551,7 +1709,6 @@ class BusSessionManager(QObject):
             except Exception:
                 pass
 
-    @pyqtSlot()
     def start(self):
         if self._initializing or getattr(self,'_stopping',False):
             return
@@ -1647,13 +1804,11 @@ class BusSessionManager(QObject):
                 delay = self.INIT_RETRY_BASE_DELAY * (2 ** (attempt - 1))
                 end = time.time() + delay
                 while time.time() < end and not self._cancel:
-                    QApplication.processEvents()
                     time.sleep(0.05)
 
         self._ready = False
         self.readyChanged.emit(False, f"세션 초기화 최종 실패: {last_err}")
 
-    @pyqtSlot()
     def stop(self):
         if getattr(self, "_stopping", False):
             return
@@ -1680,7 +1835,6 @@ class BusSessionManager(QObject):
             self._stopping = False
             self.stopped.emit()
 
-    @pyqtSlot()
     def cancel_current(self):
         self._cancel = True
 
@@ -1695,7 +1849,6 @@ class BusSessionManager(QObject):
                 self.downloaded.emit("", "사용자 취소")
             raise SystemExit
 
-    @pyqtSlot()
     def download_list(self):
         if not self.is_ready():
             self.downloaded.emit("", "세션 준비 안됨")
@@ -2229,7 +2382,6 @@ class BusSessionManager(QObject):
 
         return narrowed
 
-    @pyqtSlot(object)
     def process(self, targets):
         if not self.is_ready():
             self.processed.emit([{'row': t.get('row'), 'ok': False, 'msg': '세션 준비 안됨'} for t in (targets or [])])
@@ -2775,7 +2927,7 @@ class StartupLoadingDialog(QDialog):
         self.deadline = QTimer(self); self.deadline.setSingleShot(True); self.deadline.setInterval(120000)
         self.deadline.timeout.connect(self._timed_out)
         self.host.startup_result.connect(self._loaded)
-        self.host.session.busyChanged.connect(self._update_retry)
+        self.host.session.busyChanged.connect(lambda busy: self._update_retry())
 
     def _timed_out(self):
         self.fail('응답이 지연되고 있습니다. 다시 시도하거나 메인 화면에서 확인하세요.')
@@ -2797,12 +2949,11 @@ class StartupLoadingDialog(QDialog):
             self.deadline.start()
         if not self.host.api_config.get('api_key'):
             self.fail('API 연결 설정이 필요합니다.'); return
-        thread = QThread(self); task = ApiConnectionTask(self.host._api_client())
+        thread = WorkerThread(self); task = ApiConnectionTask(self.host._api_client())
         self.api_thread,self.api_task = thread,task; task.moveToThread(thread)
-        thread.started.connect(task.run)
         task.succeeded.connect(self._api_ready); task.failed.connect(self._api_failed)
-        task.finished.connect(task.deleteLater); task.finished.connect(thread.quit,type=Qt.DirectConnection)
-        thread.finished.connect(self._api_finished); thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._api_finished)
+        thread.submit(task.run); thread.quit()
         thread.start()
 
     def _stage(self,index):
@@ -3722,8 +3873,10 @@ class NewItemsViewer(QDialog):
             suffix = ' · 미실행' if state=='skipped' else ' · 중지됨' if state=='cancelled' else ''
             label.setText(names[index]+suffix)
             for widget in (icon,label):
+                changed = widget.property('state')!=state
                 widget.setProperty('state',state)
-                widget.style().unpolish(widget); widget.style().polish(widget)
+                if changed:
+                    widget.style().unpolish(widget); widget.style().polish(widget)
 
     def _refresh_project_detail(self):
         saved_scroll = self.detail_scroll.verticalScrollBar().value()
@@ -3888,22 +4041,19 @@ class NewItemsViewer(QDialog):
         parent._progress_detail = 'BUS 완료 재확인 중' if completion_only else '요청 검증 중' if dry_run else '프로젝트 생성 중'
         parent.done_jobs = 0; parent.total_jobs = len(items)
         parent._set_running_ui(True)
-        self.worker_thread = QThread(self)
+        self.worker_thread = WorkerThread(self)
         self.worker = CreateWorker(items,dict(parent.creds),parent._api_client(),
                                    dry_run=dry_run, validate_only=dry_run, completion_only=completion_only,
                                    auto_complete=self.chk_auto_complete.isChecked(),
                                    requested_by=parent._requester())
         self.worker.moveToThread(self.worker_thread)
-        self.worker_thread.started.connect(self.worker.run)
         self.worker.progress.connect(self._on_worker_progress)
         self.worker.itemResult.connect(self._on_project_result)
         self.worker.itemProgress.connect(self._on_project_progress)
         self.worker.completedRestartRequested.connect(self._on_project_restart_requested)
         self.worker.finished.connect(self._on_worker_finished)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.worker.finished.connect(self.worker_thread.quit,type=Qt.DirectConnection)
         self.worker_thread.finished.connect(self._project_thread_finished)
-        self.worker_thread.finished.connect(self.worker_thread.deleteLater)
+        self.worker_thread.submit(self.worker.run); self.worker_thread.quit()
         self._validation_running = dry_run
         self._completion_running = completion_only
         self._set_busy(True,'BUS 완료 재확인 시작' if completion_only else '요청 검증 시작' if dry_run else 'API 프로젝트 작업 시작')
@@ -3980,16 +4130,16 @@ class NewItemsViewer(QDialog):
         super().reject()
 
 
-class CreateWorker(QObject):
-    completedRestartRequested = pyqtSignal(dict)
-    itemProgress = pyqtSignal(int,dict)
-    itemResult = pyqtSignal(int,dict)
-    progress = pyqtSignal(int, int, str)
-    finished = pyqtSignal(int, int)
-    error = pyqtSignal(str)
+class CreateWorker(BackgroundWorker):
+    completedRestartRequested = WorkerSignal()
+    itemProgress = WorkerSignal()
+    itemResult = WorkerSignal()
+    progress = WorkerSignal()
+    finished = WorkerSignal()
+    error = WorkerSignal()
 
-    def __init__(self,items,creds,client,dry_run=False,auto_complete=True,requested_by='client-operator',parent=None,validate_only=False,completion_only=False):
-        super().__init__(parent)
+    def __init__(self,items,creds,client,dry_run=False,auto_complete=True,requested_by='client-operator',validate_only=False,completion_only=False):
+        super().__init__()
         self.items,self.creds,self.client = items,creds,client
         self.dry_run,self.auto_complete,self.requested_by = dry_run,auto_complete,requested_by
         self.validate_only = validate_only
@@ -4902,7 +5052,7 @@ class AccessManager(QMainWindow):
         # self.notify_timer.timeout.connect(self.refresh_notifications)
         # self.notify_timer.start()
         self._ensure_logo_and_set_title()
-        self.session_thread = QThread(self)
+        self.session_thread = WorkerThread(self)
         self.session = BusSessionManager(DL_DIR)
         self.session.moveToThread(self.session_thread)
         self.session.readyChanged.connect(self._on_session_ready)
@@ -4911,16 +5061,17 @@ class AccessManager(QMainWindow):
         self.session.busyChanged.connect(self._on_session_busy)
         self.session_thread.start()
         # self.watch_session.readyChanged.connect(self._on_watcher_ready)
-        self.trigger_session_start.connect(self.session.start, type=Qt.QueuedConnection)
-        self.trigger_session_download.connect(self.session.download_list, type=Qt.QueuedConnection)
-        self.trigger_new_download.connect(self.session.download_new_list,type=Qt.QueuedConnection)
-        self.trigger_session_process.connect(self.session.process, type=Qt.QueuedConnection)
-        self.trigger_session_cancel.connect(self.session.cancel_current, type=Qt.QueuedConnection)
-        self.trigger_session_stop.connect(self.session.stop, type=Qt.QueuedConnection)
+        self.trigger_session_start.connect(lambda: self.session_thread.submit(self.session.start))
+        self.trigger_session_download.connect(lambda: self.session_thread.submit(self.session.download_list))
+        self.trigger_new_download.connect(lambda: self.session_thread.submit(self.session.download_new_list))
+        self.trigger_session_process.connect(lambda targets: self.session_thread.submit(self.session.process,targets))
+        self.trigger_session_cancel.connect(lambda: self.session.cancel_current())
+        self.trigger_session_stop.connect(lambda: self.session_thread.submit(self.session.stop))
         # QTimer.singleShot(1000, self.refresh_notifications)
         self.api_config = load_api_config()
         self.api_thread = None
         self.api_worker = None
+        self._last_job_state = None
         self._closing = False
         self._shutdown_started = False
         if not startup:
@@ -5626,17 +5777,14 @@ class AccessManager(QMainWindow):
         self._completion_targets = []
         self._progress_started_at = time.monotonic()
         self._progress_elapsed = 0.0
-        thread = QThread(self)
+        thread = WorkerThread(self)
         worker = ApiJobRefreshWorker(self._api_client(),requests)
         self.api_thread,self.api_worker = thread,worker
         worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.refreshed.connect(self._on_completion_refreshed)
         worker.failed.connect(self._on_completion_refresh_error)
-        worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(thread.quit,type=Qt.DirectConnection)
         thread.finished.connect(self._completion_refresh_finished)
-        thread.finished.connect(thread.deleteLater)
+        thread.submit(worker.run); thread.quit()
         self._set_running_ui(True)
         self._set_progress_status('BUS 완료 전 서버 작업 상태 재조회', '',0,len(requests),running=True)
         thread.start()
@@ -5841,7 +5989,7 @@ class AccessManager(QMainWindow):
             return
         if not self._shutdown_started:
             self._shutdown_started = True
-            self.session.stopped.connect(self.session_thread.quit, type=Qt.DirectConnection)
+            self.session.stopped.connect(self.session_thread.quit)
             # self.watch_session.stopped.connect(self.watch_thread.quit, type=Qt.DirectConnection)
             self.trigger_session_stop.emit()
             # self.trigger_watcher_stop.emit()
@@ -6022,6 +6170,7 @@ class AccessManager(QMainWindow):
         retry_job_id = entry[3] if len(entry)>3 else None
         restart_all = entry[4] if len(entry)>4 else False
         self.current_row = row
+        self._last_job_state = None
         self._start_request_timer()
         meta = self._row_metadata(row)
         meta.pop('show_validation',None)
@@ -6036,22 +6185,19 @@ class AccessManager(QMainWindow):
                   summary=f"{row+1}행 · 프로젝트 {self._get(row,self.COL_PROJ)}: {'요청 검증' if dry else '권한 작업'} 요청")
         if retry_job_id:
             self._log(f'실패 작업 재실행: 이전 job_id={retry_job_id}',summary=f'{row+1}행: '+('전체 단계 다시 실행 요청' if restart_all else '미완료 단계 재실행 요청'))
-        thread = QThread(self)
+        thread = WorkerThread(self)
         worker = ApiJobWorker(self._api_client(),'access',
                               dict(payload,requested_by=self._requester()) if retry_job_id else payload,
                               dry,retry_job_id=retry_job_id,validate_only=dry,preflight=not dry,group_preparation_payload=meta.get('group_preparation_payload'),retry_replayed=not dry,restart_all=restart_all)
         self.api_thread,self.api_worker = thread,worker
         worker.moveToThread(thread)
-        thread.started.connect(worker.run)
         worker.progress.connect(self._on_api_progress)
         worker.groupPreparationRequested.connect(self._on_group_preparation_requested)
         worker.completedRestartRequested.connect(self._on_completed_restart_requested)
         worker.succeeded.connect(self._on_api_result)
         worker.failed.connect(self._on_api_error)
-        worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(thread.quit, type=Qt.DirectConnection)
         thread.finished.connect(self._api_thread_finished)
-        thread.finished.connect(thread.deleteLater)
+        thread.submit(worker.run); thread.quit()
         thread.start()
 
 
@@ -6547,15 +6693,15 @@ class AccessManager(QMainWindow):
 
 
     def _on_completed_restart_requested(self, job):
-        worker = self.sender()
+        worker = self.api_worker
         if isinstance(worker,ApiJobWorker):
-            approved = (worker is self.api_worker and not self._closing and not self.stop_requested
+            approved = (not self._closing and not self.stop_requested
                         and self._confirm_completed_restart(1))
             worker.respond_to_completed_restart(approved)
 
     def _on_group_preparation_requested(self, info):
-        worker = self.sender() or self.api_worker
-        if (not isinstance(worker,ApiJobWorker) or worker is not self.api_worker
+        worker = self.api_worker
+        if (not isinstance(worker,ApiJobWorker)
                 or worker.payload.get('request_id')!=info.get('request_id') or self._closing or self.stop_requested):
             if isinstance(worker,ApiJobWorker): worker.respond_to_group_preparation(False)
             return
@@ -6577,6 +6723,13 @@ class AccessManager(QMainWindow):
         worker.respond_to_group_preparation(approved)
 
     def _on_api_progress(self, job):
+        # Polling repeats the same state; the one-second timer already updates elapsed time.
+        state = None
+        if job.get('job_id'):
+            state = (self.current_row,job['job_id'],job.get('status'),job.get('error_code'),
+                     tuple((step.get('type'),step.get('status')) for step in job.get('steps') or []))
+            if state == self._last_job_state: return
+        self._last_job_state = state
         self._set_api_connection_state(True,job)
         meta = self._row_metadata(self.current_row)
         if job.get('status')=='retrying':
@@ -6836,8 +6989,10 @@ class AccessManager(QMainWindow):
             icon.setText('✓' if state=='succeeded' else str(index+1))
             label.setText(labels[index])
             for widget in (icon,label):
+                changed = widget.property('state')!=state
                 widget.setProperty('state',state)
-                widget.style().unpolish(widget); widget.style().polish(widget)
+                if changed:
+                    widget.style().unpolish(widget); widget.style().polish(widget)
         if valid:
             raw = self._get(row,self.COL_STATUS)
             shown,tone = request_status_presentation(raw)
@@ -6903,6 +7058,12 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 9))
     window = AccessManager(startup=True)
+    gc_timer = collect_garbage_on_gui_thread(app)
+    try:
+        hang_recorder = HangRecorder(app,os.path.join(LOG_DIR,'hang.log'))
+        app.aboutToQuit.connect(hang_recorder.stop)
+    except OSError:
+        pass  # Diagnostics must not prevent startup.
     startup_dialog = StartupLoadingDialog(window)
     def _on_quit():
         try:
